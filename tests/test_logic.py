@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +19,7 @@ from bot.ytdlp import (
     YtDlp,
     YtDlpError,
     friendly_error,
+    make_thumbnail,
     parse_audio_size,
     parse_info,
     parse_qualities,
@@ -157,6 +160,48 @@ class ProbeCacheTest(unittest.IsolatedAsyncioTestCase):
             await self.ytdlp.probe(f"https://youtu.be/{index}")
         self.assertEqual(len(self.ytdlp._probes), PROBE_CACHE_SIZE)
         self.assertNotIn("https://youtu.be/0", self.ytdlp._probes)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class ThumbnailTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def ffmpeg(self, source: str, output: str) -> Path:
+        path = self.directory / output
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, *self.extra, str(path)],
+            check=True,
+        )
+        return path
+
+    def size(self, path: Path) -> tuple[int, int]:
+        output = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        width, height = output.strip().split(",")
+        return int(width), int(height)
+
+    async def test_shrinks_site_cover_keeping_aspect(self):
+        self.extra = ["-frames:v", "1"]
+        self.ffmpeg("color=red:size=1280x720", "cover.webp")
+        thumbnail = await make_thumbnail(self.directory, fallback=self.directory / "video.mp4")
+        self.assertEqual(self.size(thumbnail), (320, 180))
+
+    async def test_takes_frame_of_video_without_cover(self):
+        self.extra = ["-t", "1"]
+        video = self.ffmpeg("color=blue:size=576x1024", "video.mp4")
+        thumbnail = await make_thumbnail(self.directory, fallback=video)
+        self.assertEqual(self.size(thumbnail), (180, 320))
+
+    async def test_missing_or_broken_source_gives_none(self):
+        self.assertIsNone(await make_thumbnail(self.directory))
+        (self.directory / "cover.jpg").write_bytes(b"not an image")
+        with self.assertLogs("bot.ytdlp", "WARNING"):
+            self.assertIsNone(await make_thumbnail(self.directory))
 
 
 class StorageTest(unittest.TestCase):

@@ -17,6 +17,10 @@ DOWNLOAD_TIMEOUT = 60 * 60
 UPDATE_TIMEOUT = 5 * 60
 PROBE_CACHE_TTL = 24 * 60 * 60
 PROBE_CACHE_SIZE = 200
+THUMBNAIL_TIMEOUT = 60
+# Telegram ignores a thumbnail larger than 320 px on either side.
+THUMBNAIL_SIDE = 320
+COVER_STEM = "cover"
 
 # 0 means "no explicit resolution": the site did not report any.
 BEST_AVAILABLE = 0
@@ -49,6 +53,7 @@ class DownloadedVideo:
     width: int | None
     height: int | None
     duration: int | None
+    thumbnail: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,7 @@ class DownloadedAudio:
     title: str | None
     performer: str | None
     duration: int | None
+    thumbnail: Path | None = None
 
 
 def _short_side(fmt: dict) -> int | None:
@@ -259,6 +265,7 @@ class YtDlp:
             width=metadata.get("width"),
             height=metadata.get("height"),
             duration=_whole_seconds(metadata),
+            thumbnail=await make_thumbnail(path.parent, fallback=path),
         )
 
     async def download_audio(self, url: str, directory: Path) -> DownloadedAudio:
@@ -280,6 +287,7 @@ class YtDlp:
             title=metadata.get("title"),
             performer=metadata.get("uploader"),
             duration=_whole_seconds(metadata),
+            thumbnail=await make_thumbnail(path.parent),
         )
 
     async def _fetch(self, url: str, path: Path, format_args: list[str]) -> dict:
@@ -291,6 +299,9 @@ class YtDlp:
                 "--max-filesize", str(limit),
                 "--paths", str(path.parent),
                 "--output", f"{path.stem}.%(ext)s",
+                # The site's own cover, as in its feed. A missing one is only a warning.
+                "--write-thumbnail",
+                "--output", f"thumbnail:{COVER_STEM}.%(ext)s",
                 "--print", "after_move:%(.{width,height,duration,title,uploader})j",
                 "--",
                 url,
@@ -309,6 +320,41 @@ class YtDlp:
 
         lines = output.strip().splitlines()
         return json.loads(lines[-1]) if lines else {}
+
+
+async def make_thumbnail(directory: Path, fallback: Path | None = None) -> Path | None:
+    """Shrinks the site's cover, or takes the first frame of `fallback`, to fit Telegram.
+
+    Telegram doesn't always make a preview itself, for example for HEVC or AV1 video.
+    """
+    source = next(directory.glob(f"{COVER_STEM}.*"), fallback)
+    if source is None:
+        return None
+
+    thumbnail = directory / "thumbnail.jpg"
+    side = THUMBNAIL_SIDE
+    process = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+        "-i", str(source),
+        "-frames:v", "1",
+        "-vf", f"scale={side}:{side}:force_original_aspect_ratio=decrease",
+        "-q:v", "4",
+        str(thumbnail),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, stderr = await asyncio.wait_for(process.communicate(), THUMBNAIL_TIMEOUT)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        logger.warning("Making a thumbnail timed out")
+        return None
+    if process.returncode != 0 or not thumbnail.exists():
+        logger.warning("Making a thumbnail failed: %s", stderr.decode("utf-8", "replace"))
+        return None
+    return thumbnail
 
 
 def _whole_seconds(metadata: dict) -> int | None:

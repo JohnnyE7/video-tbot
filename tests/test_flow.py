@@ -24,6 +24,8 @@ from bot.ytdlp import DownloadedAudio, DownloadedVideo, Quality, VideoInfo, YtDl
 USER = User(id=1, is_bot=False, first_name="Друг")
 CHAT = Chat(id=1, type="private")
 URL = "https://vm.tiktok.com/abc/"
+# aiogram treats a message dated 0 as inaccessible, and those can't be edited.
+DATE = 1_700_000_000
 
 
 class FakeSession(BaseSession):
@@ -63,7 +65,7 @@ class FakeSession(BaseSession):
             fields = {
                 "audio": Audio(file_id=f"audio-{self.next_id}", file_unique_id="u", duration=65)
             }
-        return Message(message_id=self.next_id, date=0, chat=CHAT, **fields).as_(bot)
+        return Message(message_id=self.next_id, date=DATE, chat=CHAT, **fields).as_(bot)
 
 
 class FakeYtDlp:
@@ -87,7 +89,9 @@ class FakeYtDlp:
             raise self.download_error
         path = directory / "video.mp4"
         path.write_bytes(b"video")
-        return DownloadedVideo(path, 576, 1024, 65)
+        thumbnail = directory / "thumbnail.jpg"
+        thumbnail.write_bytes(b"jpeg")
+        return DownloadedVideo(path, 576, 1024, 65, thumbnail)
 
     async def download_audio(self, url, directory: Path):
         self.downloads.append((url, "audio"))
@@ -119,7 +123,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         text = f"смотри {url}"
         message = Message(
             message_id=10,
-            date=0,
+            date=DATE,
             chat=CHAT,
             from_user=user,
             text=text,
@@ -140,7 +144,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def press(self, text_part):
         buttons = [button for row in self.last_keyboard() for button in row]
         button = next(button for button in buttons if text_part in button.text)
-        keyboard_message = Message(message_id=101, date=0, chat=CHAT, text="menu")
+        keyboard_message = Message(message_id=101, date=DATE, chat=CHAT, text="menu")
         query = CallbackQuery(
             id="q",
             from_user=USER,
@@ -164,6 +168,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         video = self.calls(SendVideo)[0]
         self.assertEqual(video.caption, "Заголовок")
         self.assertEqual((video.width, video.height, video.duration), (576, 1024, 65))
+        self.assertEqual(Path(video.thumbnail.path).name, "thumbnail.jpg")
         self.assertEqual(video.reply_parameters.message_id, 10)
         self.assertEqual(len(self.calls(DeleteMessage)), 1)
 
@@ -215,6 +220,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audio.caption, "Заголовок")
         self.assertEqual((audio.title, audio.performer, audio.duration), ("Трек", "Автор", 65))
         self.assertEqual(audio.audio.filename, "Заголовок.m4a")
+        # Without a cover the thumbnail is simply left out.
+        self.assertIsNone(audio.thumbnail)
         self.assertEqual(audio.reply_parameters.message_id, 10)
         self.assertEqual(len(self.calls(DeleteMessage)), 1)
 

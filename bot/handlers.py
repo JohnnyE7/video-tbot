@@ -249,6 +249,7 @@ def create_router(config: Config, ytdlp: YtDlp, storage: Storage) -> Router:
                 title=audio.title,
                 performer=audio.performer,
                 duration=audio.duration,
+                thumbnail=FSInputFile(audio.thumbnail) if audio.thumbnail else None,
             )
 
     async def upload_video(status: Message, request: VideoRequest, height: int) -> Message:
@@ -262,6 +263,7 @@ def create_router(config: Config, ytdlp: YtDlp, storage: Storage) -> Router:
                 width=video.width,
                 height=video.height,
                 duration=video.duration,
+                thumbnail=FSInputFile(video.thumbnail) if video.thumbnail else None,
             )
 
     async def resend(
