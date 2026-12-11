@@ -7,6 +7,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from bot.config import Config
 
@@ -88,8 +89,17 @@ def _is_h264(fmt: dict) -> bool:
     return (fmt.get("vcodec") or "").startswith(("avc", "h264"))
 
 
+def _is_tiktok_url(url: str) -> bool:
+    host = urlsplit(url).hostname or ""
+    return host == "tiktok.com" or host.endswith(".tiktok.com")
+
+
 def _usable_formats(info: dict) -> list[dict]:
-    return [fmt for fmt in info.get("formats") or [] if not fmt.get("has_drm")]
+    formats = [fmt for fmt in info.get("formats") or [] if not fmt.get("has_drm")]
+    if info.get("extractor_key") == "TikTok" and any(f.get("vcodec") != "none" for f in formats):
+        # music.playUrl can contain only the backing track. Use the published video's mix.
+        return [f for f in formats if f.get("vcodec") != "none" and f.get("acodec") != "none"]
+    return formats
 
 
 def _best_audio(formats: list[dict]) -> dict | None:
@@ -148,6 +158,10 @@ def parse_info(info: dict) -> VideoInfo:
     if info.get("live_status") in ("is_live", "is_upcoming"):
         raise YtDlpError("Прямые эфиры скачать нельзя: дождитесь, когда появится запись.")
 
+    video_key = f"{info.get('extractor_key')}:{info['id']}" if info.get("id") else None
+    if info.get("extractor_key") == "TikTok" and video_key:
+        # Previously cached files may contain only the backing music.
+        video_key += ":embedded-audio"
     duration = info.get("duration")
     return VideoInfo(
         title=(info.get("title") or "").strip(),
@@ -155,7 +169,7 @@ def parse_info(info: dict) -> VideoInfo:
         duration=int(duration) if duration else None,
         qualities=parse_qualities(info),
         audio_size=parse_audio_size(info),
-        video_key=f"{info.get('extractor_key')}:{info['id']}" if info.get("id") else None,
+        video_key=video_key,
     )
 
 
@@ -251,7 +265,7 @@ class YtDlp:
             url,
             path,
             [
-                "--format", "bv*+ba/b",
+                "--format", "b[vcodec!=none][acodec!=none]" if _is_tiktok_url(url) else "bv*+ba/b",
                 "--format-sort", sort,
                 "--merge-output-format", "mp4",
                 "--remux-video", "mp4",
@@ -274,7 +288,7 @@ class YtDlp:
             url,
             path,
             [
-                "--format", "ba/b",
+                "--format", "b[acodec!=none]" if _is_tiktok_url(url) else "ba/b",
                 "--format-sort", "acodec:aac",
                 # Telegram's audio player takes MP3 and M4A; AAC sources are copied as is.
                 "--extract-audio",

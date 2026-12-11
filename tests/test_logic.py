@@ -82,6 +82,19 @@ class QualitiesTest(unittest.TestCase):
         }
         self.assertEqual(parse_qualities(info), (Quality(1080, 21_000_000),))
 
+    def test_tiktok_offers_resolutions_with_the_published_soundtrack(self):
+        info = parse_info({
+            "extractor_key": "TikTok", "id": "123",
+            "formats": [
+                {"vcodec": "none", "acodec": "mp3", "filesize": 1000},
+                {"vcodec": "h265", "acodec": "none", "height": 1080},
+                {"vcodec": "h264", "acodec": "aac", "height": 576, "filesize": 5000},
+            ],
+        })
+        self.assertEqual(info.qualities, (Quality(576, 5000),))
+        self.assertIsNone(info.audio_size)
+        self.assertNotEqual(info.video_key, "TikTok:123")
+
     def test_vertical_video_is_named_by_short_side(self):
         info = {"formats": [{"vcodec": "h264", "acodec": "aac", "width": 576, "height": 1024}]}
         self.assertEqual(parse_qualities(info), (Quality(576, None),))
