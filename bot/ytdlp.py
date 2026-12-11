@@ -46,6 +46,7 @@ class VideoInfo:
     audio_size: int | None = None
     # Identifies the video itself: its links differ, for example by YouTube's share parameter.
     video_key: str | None = None
+    has_music: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +171,11 @@ def parse_info(info: dict) -> VideoInfo:
         qualities=parse_qualities(info),
         audio_size=parse_audio_size(info),
         video_key=video_key,
+        has_music=info.get("extractor_key") == "TikTok" and any(
+            fmt.get("format_id") == "audio" and fmt.get("vcodec") == "none"
+            and fmt.get("acodec") != "none" and not fmt.get("has_drm")
+            for fmt in info.get("formats") or []
+        ),
     )
 
 
@@ -282,13 +288,20 @@ class YtDlp:
             thumbnail=await make_thumbnail(path.parent, fallback=path),
         )
 
-    async def download_audio(self, url: str, directory: Path) -> DownloadedAudio:
+    async def download_audio(
+        self, url: str, directory: Path, *, music_only: bool = False
+    ) -> DownloadedAudio:
+        selector = "b[acodec!=none]" if _is_tiktok_url(url) else "ba/b"
+        if music_only:
+            if not _is_tiktok_url(url):
+                raise YtDlpError("Музыкальная дорожка доступна только для TikTok.")
+            selector = "audio[vcodec=none]"
         path = directory / "audio.m4a"
         metadata = await self._fetch(
             url,
             path,
             [
-                "--format", "b[acodec!=none]" if _is_tiktok_url(url) else "ba/b",
+                "--format", selector,
                 "--format-sort", "acodec:aac",
                 # Telegram's audio player takes MP3 and M4A; AAC sources are copied as is.
                 "--extract-audio",
@@ -298,9 +311,9 @@ class YtDlp:
         )
         return DownloadedAudio(
             path=path,
-            title=metadata.get("title"),
-            performer=metadata.get("uploader"),
-            duration=_whole_seconds(metadata),
+            title=(metadata.get("track") or "Музыка TikTok") if music_only else metadata.get("title"),
+            performer=metadata.get("artist") if music_only else metadata.get("uploader"),
+            duration=None if music_only else _whole_seconds(metadata),
             thumbnail=await make_thumbnail(path.parent),
         )
 
@@ -316,7 +329,7 @@ class YtDlp:
                 # The site's own cover, as in its feed. A missing one is only a warning.
                 "--write-thumbnail",
                 "--output", f"thumbnail:{COVER_STEM}.%(ext)s",
-                "--print", "after_move:%(.{width,height,duration,title,uploader})j",
+                "--print", "after_move:%(.{width,height,duration,title,uploader,track,artist})j",
                 "--",
                 url,
             ],

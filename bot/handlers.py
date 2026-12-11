@@ -60,6 +60,10 @@ class AudioCallback(CallbackData, prefix="audio"):
     request_id: str
 
 
+class MusicCallback(CallbackData, prefix="music"):
+    request_id: str
+
+
 @dataclass
 class VideoRequest:
     url: str
@@ -140,6 +144,11 @@ def build_keyboard(request_id: str, request: VideoRequest) -> InlineKeyboardMark
                 callback_data=AudioCallback(request_id=request_id).pack(),
             )
         )
+    if request.info.has_music:
+        builder.row(InlineKeyboardButton(
+            text="🎶 Только музыка",
+            callback_data=MusicCallback(request_id=request_id).pack(),
+        ))
     return builder.as_markup()
 
 
@@ -174,7 +183,7 @@ def create_router(config: Config, ytdlp: YtDlp, storage: Storage) -> Router:
         qualities = info.qualities or (Quality(BEST_AVAILABLE, None),)
         fitting = tuple(q for q in qualities if q.size is None or q.size <= limit)
         offer_audio = info.audio_size is None or info.audio_size <= limit
-        if not fitting and not offer_audio:
+        if not fitting and not offer_audio and not info.has_music:
             smallest = min(q.size for q in qualities)
             await status.edit_text(
                 f"Видео слишком большое: минимум {format_size(smallest)}, "
@@ -238,14 +247,16 @@ def create_router(config: Config, ytdlp: YtDlp, storage: Storage) -> Router:
             video=video, supports_streaming=True, **send_args(status, request), **attributes
         )
 
-    async def upload_audio(status: Message, request: VideoRequest) -> Message:
+    async def upload_audio(
+        status: Message, request: VideoRequest, *, music_only: bool = False
+    ) -> Message:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
-            audio = await ytdlp.download_audio(request.url, Path(directory))
+            audio = await ytdlp.download_audio(request.url, Path(directory), music_only=music_only)
             await status.edit_text("Отправляю в Telegram…")
             return await send_audio(
                 status,
                 request,
-                FSInputFile(audio.path, filename=audio_filename(request.info.title)),
+                FSInputFile(audio.path, filename=audio_filename((audio.title or "Музыка TikTok") if music_only else request.info.title)),
                 title=audio.title,
                 performer=audio.performer,
                 duration=audio.duration,
@@ -351,6 +362,13 @@ def create_router(config: Config, ytdlp: YtDlp, storage: Storage) -> Router:
             callback, callback_data.request_id, "audio", "Скачиваю аудио…", send_audio, upload_audio
         )
 
+    @router.callback_query(MusicCallback.filter())
+    async def handle_music(callback: CallbackQuery, callback_data: MusicCallback) -> None:
+        await deliver(
+            callback, callback_data.request_id, "music", "Скачиваю музыку…", send_audio,
+            lambda status, request: upload_audio(status, request, music_only=True),
+        )
+
     async def deliver(
         callback: CallbackQuery,
         request_id: str,
@@ -362,6 +380,9 @@ def create_router(config: Config, ytdlp: YtDlp, storage: Storage) -> Router:
         request = requests.get(request_id)
         if request is None or not is_allowed(callback.from_user.id):
             await callback.answer("Запрос устарел, пришлите ссылку ещё раз.", show_alert=True)
+            return
+        if variant == "music" and not request.info.has_music:
+            await callback.answer("У этого ролика нет отдельной музыкальной дорожки.", show_alert=True)
             return
         if request.in_progress:
             await callback.answer("Уже обрабатываю это видео.")

@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
@@ -93,8 +94,8 @@ class FakeYtDlp:
         thumbnail.write_bytes(b"jpeg")
         return DownloadedVideo(path, 576, 1024, 65, thumbnail)
 
-    async def download_audio(self, url, directory: Path):
-        self.downloads.append((url, "audio"))
+    async def download_audio(self, url, directory: Path, *, music_only=False):
+        self.downloads.append((url, "music" if music_only else "audio"))
         if self.download_error:
             raise self.download_error
         path = directory / "audio.m4a"
@@ -224,6 +225,18 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(audio.thumbnail)
         self.assertEqual(audio.reply_parameters.message_id, 10)
         self.assertEqual(len(self.calls(DeleteMessage)), 1)
+
+    async def test_music_download_and_cache_are_separate_from_video_audio(self):
+        self.ytdlp.info = replace(self.ytdlp.info, has_music=True)
+        await self.send_link()
+        await self.press("Только музыка")
+        music_id = self.storage.get_file_id(URL, "music")
+        for label in ("Только аудио", "Только музыка"):
+            await self.send_link()
+            await self.press(label)
+        self.assertEqual(self.ytdlp.downloads, [(URL, "music"), (URL, "audio")])
+        self.assertEqual(self.calls(SendAudio)[0].audio.filename, "Трек.m4a")
+        self.assertEqual(self.calls(SendAudio)[2].audio, music_id)
 
     async def test_failed_audio_offers_menu_again(self):
         await self.send_link()

@@ -95,6 +95,14 @@ class QualitiesTest(unittest.TestCase):
         self.assertIsNone(info.audio_size)
         self.assertNotEqual(info.video_key, "TikTok:123")
 
+    def test_music_requires_a_separate_tiktok_track(self):
+        track = {"format_id": "audio", "vcodec": "none", "acodec": "mp3"}
+        for site in ("TikTok", "Youtube", "Instagram"):
+            with self.subTest(site=site):
+                info = parse_info({"extractor_key": site, "formats": [track]})
+                self.assertEqual(info.has_music, site == "TikTok")
+        self.assertFalse(parse_info({"extractor_key": "TikTok", "formats": []}).has_music)
+
     def test_vertical_video_is_named_by_short_side(self):
         info = {"formats": [{"vcodec": "h264", "acodec": "aac", "width": 576, "height": 1024}]}
         self.assertEqual(parse_qualities(info), (Quality(576, None),))
